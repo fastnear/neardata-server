@@ -1,20 +1,20 @@
 {
   "uid": "neardata-server",
   "title": "NEAR Data Server",
-  "description": "neardata-server fleet: chain tip freshness, request traffic, Redis and archive reads. Chain tip panels are empty for archive nodes, which do not follow the chain head.",
+  "description": "neardata-server fleet: chain tip freshness, request traffic, Redis and archive reads. Filtered by the group target label. Built for a scrape interval of about a minute: tip latency comes from a histogram of every poll, never from time() minus a scraped gauge. Chain tip panels cover fresh and latest nodes; archive nodes do not follow the chain head and export none of it.",
   "tags": [
     "neardata",
     "fastnear",
     "near"
   ],
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "editable": true,
   "time": {
     "from": "now-6h",
     "to": "now"
   },
-  "refresh": "30s",
+  "refresh": "1m",
   "timezone": "browser",
   "templating": {
     "list": [
@@ -27,21 +27,30 @@
         "hide": 0
       },
       {
-        "name": "instance",
+        "name": "group",
         "type": "query",
-        "label": "Instance",
+        "label": "Group",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "query": "label_values(neardata_build_info, instance)",
+        "definition": "label_values(neardata_healthy,group)",
+        "query": {
+          "qryType": 1,
+          "query": "label_values(neardata_healthy,group)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
         "refresh": 2,
         "includeAll": true,
         "multi": true,
-        "allValue": ".*",
         "current": {
-          "text": "All",
-          "value": "$__all"
+          "selected": true,
+          "text": [
+            "neardata"
+          ],
+          "value": [
+            "neardata"
+          ]
         },
         "sort": 1
       }
@@ -50,7 +59,7 @@
   "panels": [
     {
       "type": "row",
-      "title": "Chain tip \u2014 fresh nodes only",
+      "title": "Chain tip \u2014 fresh and latest nodes",
       "id": 1,
       "collapsed": false,
       "panels": [],
@@ -63,82 +72,17 @@
     },
     {
       "type": "stat",
-      "title": "Final tip age",
+      "title": "Final tip age (avg, 5m)",
       "id": 2,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Measured against the block header timestamp rather than the latency gauge, so it keeps rising if the poller itself dies.",
+      "description": "Mean age of the tip block over every 2s poll in the last 5 minutes, for the worst node of each chain. Exact: computed from the histogram's sum and count, not from buckets. Nodes that do not export the histogram yet fall back to the scraped latency gauge.",
       "gridPos": {
-        "h": 5,
-        "w": 4,
+        "h": 4,
+        "w": 6,
         "x": 0,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 5
-              },
-              {
-                "color": "red",
-                "value": 15
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "max(time() - neardata_chain_tip_block_timestamp_seconds{instance=~\"$instance\",finality=\"final\"})",
-          "instant": true,
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          }
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "graphMode": "area",
-        "colorMode": "value"
-      }
-    },
-    {
-      "type": "stat",
-      "title": "Optimistic tip age",
-      "id": 3,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "description": "",
-      "gridPos": {
-        "h": 5,
-        "w": 4,
-        "x": 4,
         "y": 1
       },
       "fieldConfig": {
@@ -170,7 +114,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(time() - neardata_chain_tip_block_timestamp_seconds{instance=~\"$instance\",finality=\"optimistic\"})",
+          "expr": "max by (chain) ((sum by (job, instance) (rate(neardata_chain_tip_age_seconds_sum{group=~\"$group\",finality=\"final\"}[5m])) / sum by (job, instance) (rate(neardata_chain_tip_age_seconds_count{group=~\"$group\",finality=\"final\"}[5m])) or sum by (job, instance) (avg_over_time(neardata_chain_tip_latency_seconds{group=~\"$group\",finality=\"final\"}[5m]))) * on (job, instance) group_left (chain) neardata_build_info)",
+          "legendFormat": "{{chain}}",
           "instant": true,
           "datasource": {
             "type": "prometheus",
@@ -186,7 +131,205 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
+        "textMode": "value_and_name",
+        "graphMode": "area",
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Final tip age (p99, 5m)",
+      "id": 36,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "99th percentile age of the tip block over every poll in the last 5 minutes, for the worst node of each chain. Nodes that do not export the histogram yet fall back to the largest scraped gauge sample.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 3
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (chain) ((histogram_quantile(0.99, sum by (le, job, instance) (rate(neardata_chain_tip_age_seconds_bucket{group=~\"$group\",finality=\"final\"}[5m]))) or sum by (job, instance) (max_over_time(neardata_chain_tip_latency_seconds{group=~\"$group\",finality=\"final\"}[5m]))) * on (job, instance) group_left (chain) neardata_build_info)",
+          "legendFormat": "{{chain}}",
+          "instant": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "graphMode": "area",
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Optimistic tip age (avg, 5m)",
+      "id": 3,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Mean age of the tip block over every 2s poll in the last 5 minutes, for the worst node of each chain. Exact: computed from the histogram's sum and count, not from buckets. Nodes that do not export the histogram yet fall back to the scraped latency gauge.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 3
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (chain) ((sum by (job, instance) (rate(neardata_chain_tip_age_seconds_sum{group=~\"$group\",finality=\"optimistic\"}[5m])) / sum by (job, instance) (rate(neardata_chain_tip_age_seconds_count{group=~\"$group\",finality=\"optimistic\"}[5m])) or sum by (job, instance) (avg_over_time(neardata_chain_tip_latency_seconds{group=~\"$group\",finality=\"optimistic\"}[5m]))) * on (job, instance) group_left (chain) neardata_build_info)",
+          "legendFormat": "{{chain}}",
+          "instant": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "graphMode": "area",
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Optimistic tip age (p99, 5m)",
+      "id": 37,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "99th percentile age of the tip block over every poll in the last 5 minutes, for the worst node of each chain. Nodes that do not export the histogram yet fall back to the largest scraped gauge sample.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 3
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (chain) ((histogram_quantile(0.99, sum by (le, job, instance) (rate(neardata_chain_tip_age_seconds_bucket{group=~\"$group\",finality=\"optimistic\"}[5m]))) or sum by (job, instance) (max_over_time(neardata_chain_tip_latency_seconds{group=~\"$group\",finality=\"optimistic\"}[5m]))) * on (job, instance) group_left (chain) neardata_build_info)",
+          "legendFormat": "{{chain}}",
+          "instant": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
         "graphMode": "area",
         "colorMode": "value"
       }
@@ -199,12 +342,12 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Optimistic tip height minus final tip height.",
+      "description": "Optimistic tip height minus final tip height, worst node per chain. Fresh nodes only.",
       "gridPos": {
-        "h": 5,
-        "w": 4,
-        "x": 8,
-        "y": 1
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 5
       },
       "fieldConfig": {
         "defaults": {
@@ -227,7 +370,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(neardata_chain_finality_lag_blocks{instance=~\"$instance\"})",
+          "expr": "max by (chain) (neardata_chain_finality_lag_blocks{group=~\"$group\"} * on (job, instance) group_left (chain) neardata_build_info)",
+          "legendFormat": "{{chain}}",
           "instant": true,
           "datasource": {
             "type": "prometheus",
@@ -243,7 +387,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "graphMode": "area",
         "colorMode": "value"
       }
@@ -256,12 +400,12 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "",
+      "description": "Final tip advance per second, per chain. Every node follows the same chain, so this takes the fastest node rather than summing them.",
       "gridPos": {
-        "h": 5,
-        "w": 4,
-        "x": 12,
-        "y": 1
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 5
       },
       "fieldConfig": {
         "defaults": {
@@ -284,7 +428,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(neardata_chain_blocks_seen_total{instance=~\"$instance\",finality=\"final\"}[5m]))",
+          "expr": "max by (chain) (rate(neardata_chain_blocks_seen_total{group=~\"$group\",finality=\"final\"}[5m]) * on (job, instance) group_left (chain) neardata_build_info)",
+          "legendFormat": "{{chain}}",
           "instant": true,
           "datasource": {
             "type": "prometheus",
@@ -300,7 +445,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "graphMode": "area",
         "colorMode": "value"
       }
@@ -315,10 +460,10 @@
       },
       "description": "",
       "gridPos": {
-        "h": 5,
-        "w": 4,
-        "x": 16,
-        "y": 1
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 5
       },
       "fieldConfig": {
         "defaults": {
@@ -345,7 +490,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(neardata_healthy{instance=~\"$instance\"} == 0) or vector(0)",
+          "expr": "count(neardata_healthy{group=~\"$group\"} == 0) or vector(0)",
           "instant": true,
           "datasource": {
             "type": "prometheus",
@@ -376,10 +521,10 @@
       },
       "description": "",
       "gridPos": {
-        "h": 5,
-        "w": 4,
-        "x": 20,
-        "y": 1
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 5
       },
       "fieldConfig": {
         "defaults": {
@@ -406,7 +551,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(neardata_tip_poll_total{instance=~\"$instance\",result!=\"ok\"}[5m]))",
+          "expr": "sum(rate(neardata_tip_poll_total{group=~\"$group\",result!=\"ok\"}[5m]))",
           "instant": true,
           "datasource": {
             "type": "prometheus",
@@ -429,18 +574,18 @@
     },
     {
       "type": "timeseries",
-      "title": "Tip age by finality",
+      "title": "Tip age (avg and p99 of every poll)",
       "id": 8,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "The budget line is read from MAX_HEALTHY_LATENCY_MS, so it tracks config rather than being hardcoded here.",
+      "description": "From neardata_chain_tip_age_seconds, which records every 2s poll, so a one-minute scrape loses nothing. Empty for nodes running a build without that histogram; the sampled panel beside this one covers them.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 11
+        "y": 9
       },
       "fieldConfig": {
         "defaults": {
@@ -454,11 +599,189 @@
             "mode": "palette-classic"
           }
         },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(neardata_chain_tip_age_seconds_sum{group=~\"$group\"}[5m]) / rate(neardata_chain_tip_age_seconds_count{group=~\"$group\"}[5m])",
+          "legendFormat": "{{instance}} {{finality}} avg",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.99, sum by (le, instance, finality) (rate(neardata_chain_tip_age_seconds_bucket{group=~\"$group\"}[5m])))",
+          "legendFormat": "{{instance}} {{finality}} p99",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "interval": "1m"
+    },
+    {
+      "type": "timeseries",
+      "title": "Tip age (sampled at scrape)",
+      "id": 38,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "The latency gauge: the age of the tip at the one poll each scrape happens to catch, so about one reading in thirty at a one-minute scrape. Accurate but sparse, and it freezes if the poller dies; Staleness signals shows that case.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never"
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "neardata_chain_tip_latency_seconds{group=~\"$group\"}",
+          "legendFormat": "{{instance}} {{finality}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "interval": "1m"
+    },
+    {
+      "type": "timeseries",
+      "title": "Tip height",
+      "id": 9,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Nodes are scraped at different moments, so heights that differ by up to a scrape interval's worth of blocks are sampling, not lag.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never"
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "neardata_chain_tip_block_height{group=~\"$group\",finality=\"final\"} * on (job, instance) group_left (chain, role) neardata_build_info",
+          "legendFormat": "{{chain}} {{role}} {{instance}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "interval": "1m"
+    },
+    {
+      "type": "timeseries",
+      "title": "Staleness signals",
+      "id": 35,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "All measured at scrape time with timestamp(), never with time(), which would add up to a full scrape interval. Head stall is the chain not moving. Poller lag is this server not looking. Tip age at scrape keeps rising in both cases and is the one to compare against the health budget, which is read from MAX_HEALTHY_LATENCY_MS.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never"
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "health budget"
+              "id": "byRegexp",
+              "options": "/^health budget/"
             },
             "properties": [
               {
@@ -485,8 +808,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "time() - neardata_chain_tip_block_timestamp_seconds{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} {{finality}}",
+          "expr": "neardata_chain_head_stall_seconds{group=~\"$group\"}",
+          "legendFormat": "{{instance}} {{finality}} head stall",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -494,8 +817,8 @@
         },
         {
           "refId": "B",
-          "expr": "max(neardata_max_healthy_latency_seconds{instance=~\"$instance\"})",
-          "legendFormat": "health budget",
+          "expr": "timestamp(neardata_chain_tip_updated_timestamp_seconds{group=~\"$group\"}) - neardata_chain_tip_updated_timestamp_seconds{group=~\"$group\"}",
+          "legendFormat": "{{instance}} {{finality}} poller lag",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -503,63 +826,17 @@
         },
         {
           "refId": "C",
-          "expr": "neardata_chain_tip_latency_seconds{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} {{finality}} (gauge, freezes if the poller dies)",
+          "expr": "timestamp(neardata_chain_tip_block_timestamp_seconds{group=~\"$group\"}) - neardata_chain_tip_block_timestamp_seconds{group=~\"$group\"}",
+          "legendFormat": "{{instance}} {{finality}} tip age at scrape",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           }
-        }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Tip height",
-      "id": 9,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "description": "",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 11
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "custom": {
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never"
-          },
-          "color": {
-            "mode": "palette-classic"
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
         {
-          "refId": "A",
-          "expr": "neardata_chain_tip_block_height{instance=~\"$instance\",finality=\"final\"}",
-          "legendFormat": "{{instance}} height",
+          "refId": "D",
+          "expr": "max by (chain) (neardata_max_healthy_latency_seconds{group=~\"$group\"} * on (job, instance) group_left (chain) neardata_build_info)",
+          "legendFormat": "health budget {{chain}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -579,7 +856,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -594,7 +872,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 19
+        "y": 25
       },
       "fieldConfig": {
         "defaults": {
@@ -613,7 +891,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(neardata_chain_blocks_seen_total{instance=~\"$instance\"}[5m])",
+          "expr": "rate(neardata_chain_blocks_seen_total{group=~\"$group\"}[5m])",
           "legendFormat": "{{instance}} {{finality}}",
           "datasource": {
             "type": "prometheus",
@@ -622,7 +900,7 @@
         },
         {
           "refId": "B",
-          "expr": "rate(neardata_chain_tip_regressions_total{instance=~\"$instance\"}[5m])",
+          "expr": "rate(neardata_chain_tip_regressions_total{group=~\"$group\"}[5m])",
           "legendFormat": "{{instance}} {{finality}} regressions",
           "datasource": {
             "type": "prometheus",
@@ -643,7 +921,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -658,7 +937,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 19
+        "y": 25
       },
       "fieldConfig": {
         "defaults": {
@@ -681,7 +960,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (instance, finality, result) (rate(neardata_tip_poll_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (instance, finality, result) (rate(neardata_tip_poll_total{group=~\"$group\"}[5m]))",
           "legendFormat": "{{instance}} {{finality}} {{result}}",
           "datasource": {
             "type": "prometheus",
@@ -690,7 +969,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (instance, finality) (rate(neardata_tip_full_fetch_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (instance, finality) (rate(neardata_tip_full_fetch_total{group=~\"$group\"}[5m]))",
           "legendFormat": "{{instance}} {{finality}} full-block fallback",
           "datasource": {
             "type": "prometheus",
@@ -711,72 +990,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Staleness signals",
-      "id": 35,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
       },
-      "description": "Head stall is the chain not moving. Poller lag is this server not looking. Both freeze the tip gauges, and only these two panels tell them apart.",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 27
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "min": 0,
-          "custom": {
-            "fillOpacity": 8,
-            "lineWidth": 2,
-            "showPoints": "never"
-          },
-          "color": {
-            "mode": "palette-classic"
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "neardata_chain_head_stall_seconds{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} {{finality}} head stall",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          }
-        },
-        {
-          "refId": "B",
-          "expr": "time() - neardata_chain_tip_updated_timestamp_seconds{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} {{finality}} poller lag",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          }
-        }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      }
+      "interval": "1m"
     },
     {
       "type": "row",
@@ -788,7 +1003,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 35
+        "y": 33
       }
     },
     {
@@ -804,7 +1019,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 36
+        "y": 34
       },
       "fieldConfig": {
         "defaults": {
@@ -827,7 +1042,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (endpoint) (rate(neardata_http_requests_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (endpoint) (rate(neardata_http_requests_total{group=~\"$group\"}[5m]))",
           "legendFormat": "{{endpoint}}",
           "datasource": {
             "type": "prometheus",
@@ -848,7 +1063,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -863,7 +1079,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 36
+        "y": 34
       },
       "fieldConfig": {
         "defaults": {
@@ -886,7 +1102,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (rate(neardata_http_requests_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (status) (rate(neardata_http_requests_total{group=~\"$group\"}[5m]))",
           "legendFormat": "{{status}}",
           "datasource": {
             "type": "prometheus",
@@ -907,22 +1123,83 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
-      "title": "Request duration p99 by endpoint",
-      "id": 15,
+      "title": "Request rate by chain and role",
+      "id": 39,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Block requests just past the tip legitimately sit here for up to ~11s waiting for the block to be produced.",
+      "description": "",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 44
+        "y": 42
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "fillOpacity": 40,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (chain, role) (rate(neardata_http_requests_total{group=~\"$group\"}[5m]) * on (job, instance) group_left (chain, role) neardata_build_info)",
+          "legendFormat": "{{chain}} {{role}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "interval": "1m"
+    },
+    {
+      "type": "timeseries",
+      "title": "Request duration p99 by chain and role",
+      "id": 40,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Archive nodes pay for .tgz reads, while fresh and latest nodes hold requests that wait for the next block, so a single fleet-wide quantile hides both.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 42
       },
       "fieldConfig": {
         "defaults": {
@@ -941,7 +1218,63 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.99, sum by (le, endpoint) (rate(neardata_http_request_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le, chain, role) (rate(neardata_http_request_duration_seconds_bucket{group=~\"$group\"}[5m]) * on (job, instance) group_left (chain, role) neardata_build_info))",
+          "legendFormat": "p99 {{chain}} {{role}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "interval": "1m"
+    },
+    {
+      "type": "timeseries",
+      "title": "Request duration p99 by endpoint",
+      "id": 15,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Block requests just past the tip legitimately sit here for up to ~11s waiting for the block to be produced.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 50
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "never"
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (le, endpoint) (rate(neardata_http_request_duration_seconds_bucket{group=~\"$group\"}[5m])))",
           "legendFormat": "p99 {{endpoint}}",
           "datasource": {
             "type": "prometheus",
@@ -962,7 +1295,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -977,7 +1311,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 44
+        "y": 50
       },
       "fieldConfig": {
         "defaults": {
@@ -996,7 +1330,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(neardata_http_request_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(neardata_http_request_duration_seconds_bucket{group=~\"$group\"}[5m])))",
           "legendFormat": "p50",
           "datasource": {
             "type": "prometheus",
@@ -1005,7 +1339,7 @@
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(neardata_http_request_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(neardata_http_request_duration_seconds_bucket{group=~\"$group\"}[5m])))",
           "legendFormat": "p95",
           "datasource": {
             "type": "prometheus",
@@ -1014,7 +1348,7 @@
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(neardata_http_request_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(neardata_http_request_duration_seconds_bucket{group=~\"$group\"}[5m])))",
           "legendFormat": "p99",
           "datasource": {
             "type": "prometheus",
@@ -1035,7 +1369,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1050,7 +1385,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 52
+        "y": 58
       },
       "fieldConfig": {
         "defaults": {
@@ -1070,7 +1405,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "neardata_http_requests_in_flight{instance=~\"$instance\"}",
+          "expr": "neardata_http_requests_in_flight{group=~\"$group\"}",
           "legendFormat": "{{instance}}",
           "datasource": {
             "type": "prometheus",
@@ -1091,7 +1426,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1106,7 +1442,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 52
+        "y": 58
       },
       "fieldConfig": {
         "defaults": {
@@ -1125,7 +1461,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, endpoint) (rate(neardata_http_response_size_bytes_bucket{instance=~\"$instance\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, endpoint) (rate(neardata_http_response_size_bytes_bucket{group=~\"$group\"}[5m])))",
           "legendFormat": "{{endpoint}}",
           "datasource": {
             "type": "prometheus",
@@ -1146,7 +1482,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "row",
@@ -1158,7 +1495,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 66
       }
     },
     {
@@ -1174,7 +1511,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 61
+        "y": 67
       },
       "fieldConfig": {
         "defaults": {
@@ -1197,7 +1534,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (outcome) (rate(neardata_block_lookup_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (outcome) (rate(neardata_block_lookup_total{group=~\"$group\"}[5m]))",
           "legendFormat": "{{outcome}}",
           "datasource": {
             "type": "prometheus",
@@ -1218,7 +1555,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1233,7 +1571,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 61
+        "y": 67
       },
       "fieldConfig": {
         "defaults": {
@@ -1252,7 +1590,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (kind) (rate(neardata_redirects_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (kind) (rate(neardata_redirects_total{group=~\"$group\"}[5m]))",
           "legendFormat": "redirect {{kind}}",
           "datasource": {
             "type": "prometheus",
@@ -1261,7 +1599,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (type) (rate(neardata_block_errors_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (type) (rate(neardata_block_errors_total{group=~\"$group\"}[5m]))",
           "legendFormat": "block error {{type}}",
           "datasource": {
             "type": "prometheus",
@@ -1270,7 +1608,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum by (kind) (rate(neardata_service_errors_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (kind) (rate(neardata_service_errors_total{group=~\"$group\"}[5m]))",
           "legendFormat": "service error {{kind}}",
           "datasource": {
             "type": "prometheus",
@@ -1279,7 +1617,7 @@
         },
         {
           "refId": "D",
-          "expr": "sum by (status) (rate(neardata_health_checks_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (status) (rate(neardata_health_checks_total{group=~\"$group\"}[5m]))",
           "legendFormat": "health check {{status}}",
           "datasource": {
             "type": "prometheus",
@@ -1300,7 +1638,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1315,7 +1654,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 69
+        "y": 75
       },
       "fieldConfig": {
         "defaults": {
@@ -1334,7 +1673,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (le, finality) (rate(neardata_block_wait_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "expr": "histogram_quantile(0.5, sum by (le, finality) (rate(neardata_block_wait_duration_seconds_bucket{group=~\"$group\"}[5m])))",
           "legendFormat": "p50 {{finality}}",
           "datasource": {
             "type": "prometheus",
@@ -1343,7 +1682,7 @@
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le, finality) (rate(neardata_block_wait_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, finality) (rate(neardata_block_wait_duration_seconds_bucket{group=~\"$group\"}[5m])))",
           "legendFormat": "p95 {{finality}}",
           "datasource": {
             "type": "prometheus",
@@ -1364,7 +1703,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1379,7 +1719,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 69
+        "y": 75
       },
       "fieldConfig": {
         "defaults": {
@@ -1398,7 +1738,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (result) (rate(neardata_archive_reads_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (result) (rate(neardata_archive_reads_total{group=~\"$group\"}[5m]))",
           "legendFormat": "{{result}}",
           "datasource": {
             "type": "prometheus",
@@ -1407,7 +1747,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (result) (rate(neardata_archive_lock_attempts_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (result) (rate(neardata_archive_lock_attempts_total{group=~\"$group\"}[5m]))",
           "legendFormat": "lock {{result}}",
           "datasource": {
             "type": "prometheus",
@@ -1428,7 +1768,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1443,7 +1784,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 77
+        "y": 83
       },
       "fieldConfig": {
         "defaults": {
@@ -1462,7 +1803,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(neardata_archive_read_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(neardata_archive_read_duration_seconds_bucket{group=~\"$group\"}[5m])))",
           "legendFormat": "p95",
           "datasource": {
             "type": "prometheus",
@@ -1471,7 +1812,7 @@
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(neardata_archive_read_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(neardata_archive_read_duration_seconds_bucket{group=~\"$group\"}[5m])))",
           "legendFormat": "p99",
           "datasource": {
             "type": "prometheus",
@@ -1492,7 +1833,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1507,7 +1849,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 77
+        "y": 83
       },
       "fieldConfig": {
         "defaults": {
@@ -1526,7 +1868,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(neardata_archive_blocks_read_total{instance=~\"$instance\"}[5m])",
+          "expr": "rate(neardata_archive_blocks_read_total{group=~\"$group\"}[5m])",
           "legendFormat": "{{instance}} read",
           "datasource": {
             "type": "prometheus",
@@ -1535,7 +1877,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (result) (rate(neardata_cache_block_writes_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (result) (rate(neardata_cache_block_writes_total{group=~\"$group\"}[5m]))",
           "legendFormat": "cache write {{result}}",
           "datasource": {
             "type": "prometheus",
@@ -1556,7 +1898,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "row",
@@ -1568,7 +1911,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 85
+        "y": 91
       }
     },
     {
@@ -1584,7 +1927,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 86
+        "y": 92
       },
       "fieldConfig": {
         "defaults": {
@@ -1607,7 +1950,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (op) (rate(neardata_redis_commands_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (op) (rate(neardata_redis_commands_total{group=~\"$group\"}[5m]))",
           "legendFormat": "{{op}}",
           "datasource": {
             "type": "prometheus",
@@ -1628,7 +1971,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1643,7 +1987,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 86
+        "y": 92
       },
       "fieldConfig": {
         "defaults": {
@@ -1662,7 +2006,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (op) (rate(neardata_redis_commands_total{instance=~\"$instance\",result=\"error\"}[5m]))",
+          "expr": "sum by (op) (rate(neardata_redis_commands_total{group=~\"$group\",result=\"error\"}[5m]))",
           "legendFormat": "error {{op}}",
           "datasource": {
             "type": "prometheus",
@@ -1671,7 +2015,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (op) (rate(neardata_redis_failed_attempts_total{instance=~\"$instance\"}[5m]))",
+          "expr": "sum by (op) (rate(neardata_redis_failed_attempts_total{group=~\"$group\"}[5m]))",
           "legendFormat": "failed attempt {{op}}",
           "datasource": {
             "type": "prometheus",
@@ -1692,7 +2036,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1707,7 +2052,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 94
+        "y": 100
       },
       "fieldConfig": {
         "defaults": {
@@ -1726,7 +2071,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.99, sum by (le, op) (rate(neardata_redis_command_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le, op) (rate(neardata_redis_command_duration_seconds_bucket{group=~\"$group\"}[5m])))",
           "legendFormat": "{{op}}",
           "datasource": {
             "type": "prometheus",
@@ -1747,7 +2092,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "row",
@@ -1759,7 +2105,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 102
+        "y": 108
       }
     },
     {
@@ -1775,7 +2121,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 103
+        "y": 109
       },
       "fieldConfig": {
         "defaults": {
@@ -1794,7 +2140,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(process_cpu_seconds_total{instance=~\"$instance\"}[5m])",
+          "expr": "rate(process_cpu_seconds_total{group=~\"$group\"}[5m])",
           "legendFormat": "{{instance}}",
           "datasource": {
             "type": "prometheus",
@@ -1815,7 +2161,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1830,7 +2177,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 103
+        "y": 109
       },
       "fieldConfig": {
         "defaults": {
@@ -1849,7 +2196,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "process_resident_memory_bytes{instance=~\"$instance\"}",
+          "expr": "process_resident_memory_bytes{group=~\"$group\"}",
           "legendFormat": "{{instance}}",
           "datasource": {
             "type": "prometheus",
@@ -1870,7 +2217,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "timeseries",
@@ -1885,7 +2233,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 103
+        "y": 109
       },
       "fieldConfig": {
         "defaults": {
@@ -1904,7 +2252,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "process_open_fds{instance=~\"$instance\"}",
+          "expr": "process_open_fds{group=~\"$group\"}",
           "legendFormat": "{{instance}}",
           "datasource": {
             "type": "prometheus",
@@ -1925,7 +2273,8 @@
           "mode": "multi",
           "sort": "desc"
         }
-      }
+      },
+      "interval": "1m"
     },
     {
       "type": "table",
@@ -1940,7 +2289,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 111
+        "y": 117
       },
       "fieldConfig": {
         "defaults": {
@@ -1951,7 +2300,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "neardata_build_info{instance=~\"$instance\"}",
+          "expr": "neardata_build_info{group=~\"$group\"}",
           "instant": true,
           "format": "table",
           "datasource": {

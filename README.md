@@ -234,18 +234,42 @@ be public.
 ```yaml
 scrape_configs:
   - job_name: neardata
-    scrape_interval: 15s
+    scrape_interval: 1m
     static_configs:
       - targets: ["a0.mainnet.neardata.xyz:3005", "mainnet.neardata.xyz:3005"]
+        labels:
+          group: neardata
 ```
 
 A starter Grafana dashboard is checked in at `grafana/neardata-dashboard.json`.
+It filters every panel on a `group` target label (`{group=~"$group"}`, defaulting
+to `neardata`), so attach one in the scrape config as above. It assumes a scrape
+interval of about a minute: rates use a fixed `[5m]` window and no panel draws
+steps finer than `1m`.
+
+### Chain and role
+
+Only `neardata_build_info` carries `chain` (`mainnet` / `testnet`) and `role`
+(`fresh` / `latest` / `archive`). To split or label any other metric by them,
+join onto it:
+
+```promql
+sum by (chain, role) (
+  rate(neardata_http_requests_total[5m])
+  * on (job, instance) group_left (chain, role) neardata_build_info
+)
+```
+
+Aggregate per chain rather than across the fleet. `max()` over tip age mixes
+mainnet with testnet, and `sum()` over `neardata_chain_blocks_seen_total`
+multiplies the block rate by the number of nodes.
 
 ### What is exposed
 
 | Family | Notes |
 | --- | --- |
-| `neardata_chain_tip_*`, `neardata_chain_blocks_seen_total`, `neardata_chain_finality_lag_blocks`, `neardata_healthy` | How far behind the chain this node is. **Fresh nodes only** - see below. |
+| `neardata_chain_tip_*`, `neardata_chain_blocks_seen_total`, `neardata_chain_finality_lag_blocks`, `neardata_healthy` | How far behind the chain this node is. **Fresh and latest nodes only**, and optimistic series on fresh nodes only - see below. |
+| `neardata_chain_tip_age_seconds` | Histogram of the tip block's age at every poll. The one to read latency from - see below. |
 | `neardata_tip_poll_*`, `neardata_tip_full_fetch_total` | Whether the sampler that feeds those gauges is still working. |
 | `neardata_http_*` | Request rate, duration, in-flight count and response size, labelled by matched route pattern. |
 | `neardata_redis_*` | Redis command rate, duration and failed attempts by logical operation, for the request path only. The tip sampler runs its own connection and reports under `neardata_tip_poll_*`, so do not size Redis load from these alone. |
@@ -276,25 +300,63 @@ with `IS_FRESH=true` owns an optimistic tip, so `finality="optimistic"` series
 appear only there. Write dashboard queries with `absent()` or `or vector(0)`
 rather than assuming a series exists.
 
-### Alerting on staleness
+### Reading tip latency
 
-Alert on the block timestamp, not on the latency gauge:
+The tip is polled every `METRICS_POLL_INTERVAL_MS` (2s), which is far more often
+than it is scraped, and that shapes which metric to read.
+
+`neardata_chain_tip_age_seconds` is a histogram that records the tip's age at
+every poll, so nothing is lost between scrapes. Use it for latency:
 
 ```promql
-time() - neardata_chain_tip_block_timestamp_seconds{finality="final"} > 15
+# exact mean tip age per node
+  rate(neardata_chain_tip_age_seconds_sum{finality="final"}[5m])
+/ rate(neardata_chain_tip_age_seconds_count{finality="final"}[5m])
+
+# p99 per node
+histogram_quantile(0.99, sum by (le, instance) (
+  rate(neardata_chain_tip_age_seconds_bucket{finality="final"}[5m])))
 ```
 
-`neardata_chain_tip_latency_seconds` is computed when the tip is sampled, so if
-the poller itself dies it freezes at whatever healthy-looking value it last had.
-The expression above keeps rising in that case, because `time()` advances against
-a frozen timestamp. `neardata_chain_tip_updated_timestamp_seconds` is the direct
-check on poller liveness, and `neardata_tip_poll_total{result!="ok"}` says why it
-is failing.
+`neardata_chain_tip_latency_seconds` is the same reading as a gauge, so a scrape
+keeps only the most recent poll: about one in thirty at a one-minute scrape. It
+is accurate but sparse.
+
+Never compute `time() - neardata_chain_tip_block_timestamp_seconds`. The gauge
+only changes when it is scraped while `time()` keeps advancing, so the result
+climbs from the real latency to the real latency plus a whole scrape interval
+and resets on the next scrape. At a one-minute scrape a node that is 1s behind
+reads as anything from 1s to 61s.
+
+### Alerting on staleness
+
+Alert on the block timestamp, measured at scrape time, not on the latency gauge:
+
+```promql
+  timestamp(neardata_chain_tip_block_timestamp_seconds{finality="final"})
+- neardata_chain_tip_block_timestamp_seconds{finality="final"} > 15
+```
+
+`timestamp()` is the time of the scrape that produced the sample, so this is the
+tip's age as of that scrape, plus up to one poll interval. Pair it with
+`up == 0`: a target that stops answering has no samples to compare at all.
+
+`neardata_chain_tip_latency_seconds` and the histogram are computed when the tip
+is sampled, so if the poller itself dies the gauge freezes at whatever
+healthy-looking value it last had and the histogram simply stops counting. The
+expression above keeps rising in that case, because each new scrape is compared
+against a frozen block timestamp. The same form applied to
+`neardata_chain_tip_updated_timestamp_seconds` is the direct check on poller
+liveness, and `neardata_tip_poll_total{result!="ok"}` says why it is failing.
 
 Those two separate the two ways the tip can go stale:
 `neardata_chain_head_stall_seconds` rising means the chain is not moving, while
 poller lag rising means this server has stopped looking. Both freeze the tip
 gauges, and they need different people woken up.
 
-The same caveat applies to `neardata_healthy`, which is set by the poller.
+`neardata_healthy` is set by the poller and mirrors `/health`: it is judged on
+`IS_LATEST=true` nodes and pinned to 1 everywhere else, as `/health` is. When a
+poll fails it is re-judged from the last final block the poller did see, so
+during a Redis or poller outage it turns 0 once that block is older than
+`MAX_HEALTHY_LATENCY_MS`, rather than on the first failed poll or never.
 `/health` remains the live probe: it reads Redis on every request.

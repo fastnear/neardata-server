@@ -94,8 +94,23 @@ static HTTP_REQUESTS_IN_FLIGHT: LazyLock<IntGauge> = LazyLock::new(|| {
 static CHAIN_TIP_LATENCY: LazyLock<GaugeVec> = LazyLock::new(|| {
     register_gauge_vec!(
         "neardata_chain_tip_latency_seconds",
-        "Age of the latest known block at the time of the last poll, i.e. how far behind the chain this node is.",
+        "Age of the latest known block at the time of the last poll, i.e. how far behind the chain this node is. A point sample: a scrape keeps only the most recent poll. See neardata_chain_tip_age_seconds for the distribution.",
         &["finality"]
+    )
+    .unwrap()
+});
+
+static CHAIN_TIP_AGE: LazyLock<HistogramVec> = LazyLock::new(|| {
+    register_histogram_vec!(
+        "neardata_chain_tip_age_seconds",
+        "Age of the latest known block, observed at every successful tip poll. Same reading as the latency gauge, but every poll is kept instead of only the one a scrape happens to land on, so use this for latency whenever the scrape interval is longer than the poll interval.",
+        &["finality"],
+        // Dense where a healthy tip lives (roughly 0.5-2s) so quantiles there are
+        // not interpolation artifacts, then coarse out to a badly stalled chain.
+        vec![
+            0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 7.5, 10.0, 15.0, 30.0,
+            60.0, 300.0
+        ]
     )
     .unwrap()
 });
@@ -112,7 +127,7 @@ static CHAIN_TIP_BLOCK_HEIGHT: LazyLock<IntGaugeVec> = LazyLock::new(|| {
 static CHAIN_TIP_BLOCK_TIMESTAMP: LazyLock<GaugeVec> = LazyLock::new(|| {
     register_gauge_vec!(
         "neardata_chain_tip_block_timestamp_seconds",
-        "Header timestamp of the latest known block, as unix seconds. Alert on time() minus this rather than on the latency gauge: it keeps rising if the poller itself dies.",
+        "Header timestamp of the latest known block, as unix seconds. Alert on timestamp(this) minus this rather than on the latency gauge: it keeps rising if the poller itself dies. Do not use time() minus this, which adds up to a whole scrape interval of sampling phase.",
         &["finality"]
     )
     .unwrap()
@@ -165,7 +180,7 @@ static CHAIN_HEAD_STALL_SECONDS: LazyLock<GaugeVec> = LazyLock::new(|| {
 static HEALTHY: LazyLock<IntGauge> = LazyLock::new(|| {
     register_int_gauge!(
         "neardata_healthy",
-        "1 when the final tip is within MAX_HEALTHY_LATENCY_MS. Pinned to 1 on nodes that do not track the chain head, mirroring /health."
+        "1 when the final tip is within MAX_HEALTHY_LATENCY_MS, judged from the last final block the poller saw, so it turns 0 during a redis or poller outage once that block ages past the budget. Pinned to 1 where /health answers ok unconditionally (IS_LATEST=false)."
     )
     .unwrap()
 });
@@ -370,6 +385,7 @@ pub fn init(app_state: &AppState) {
     // gauge, so registering it would publish a flat 0 on every node that never
     // observes both tips. It registers itself on the first cycle that sees both.
     LazyLock::force(&CHAIN_TIP_LATENCY);
+    LazyLock::force(&CHAIN_TIP_AGE);
     LazyLock::force(&CHAIN_TIP_BLOCK_HEIGHT);
     LazyLock::force(&CHAIN_TIP_BLOCK_TIMESTAMP);
     LazyLock::force(&CHAIN_TIP_UPDATED);
@@ -421,9 +437,10 @@ pub fn init(app_state: &AppState) {
     GENESIS_BLOCK_HEIGHT.set(app_state.genesis_block_height as i64);
     MAX_HEALTHY_LATENCY_SECONDS.set(app_state.max_healthy_latency_ms as f64 / 1000.0);
 
-    if !tracks_chain_head(app_state) {
-        // No poller will run here, so mirror the unconditional "ok" that /health
-        // returns on nodes that don't track the head.
+    if !app_state.is_latest {
+        // /health answers an unconditional "ok" on every node that is not
+        // `is_latest`, whether or not it runs a poller, so mirror that here. On
+        // `is_latest` nodes the gauge starts at 0 and the poller owns it.
         HEALTHY.set(1);
     }
 }
@@ -629,6 +646,9 @@ pub struct TipPollerConfig {
     /// Only fresh nodes own an optimistic tip; everyone else redirects those
     /// requests away and has no optimistic key to report.
     pub poll_optimistic: bool,
+    /// Whether the poller drives `neardata_healthy`. True exactly where /health
+    /// judges the final tip (`is_latest`); elsewhere the gauge stays pinned to 1.
+    pub report_health: bool,
     pub max_healthy_latency_ms: u128,
     pub interval: Duration,
     pub timeout: Duration,
@@ -637,6 +657,7 @@ pub struct TipPollerConfig {
 #[derive(Default)]
 struct FinalityState {
     last_height: Option<BlockHeight>,
+    last_timestamp_nanos: Option<u128>,
     changed_at: Option<Instant>,
 }
 
@@ -691,6 +712,7 @@ pub fn spawn_tip_poller(config: TipPollerConfig) {
                         .inc();
                 }
                 connection = None;
+                refresh_health_without_reading(&config, &state);
             }
         }
     });
@@ -702,6 +724,26 @@ fn polled_finalities(config: &TipPollerConfig) -> Vec<Finality> {
     } else {
         vec![Finality::Final]
     }
+}
+
+/// Re-derives `neardata_healthy` after a final poll that produced no reading.
+///
+/// The poller has no retries, while /health retries redis seven times, so
+/// dropping to 0 on a single failed poll would flap on blips that /health rides
+/// out. Ageing the last block we did see against the budget instead gives the
+/// same answer /health converges on: unhealthy once the tip we know about is too
+/// old, and unhealthy from the start if we have never seen one.
+fn refresh_health_without_reading(config: &TipPollerConfig, state: &PollState) {
+    if !config.report_health {
+        return;
+    }
+    let healthy = state
+        .final_state
+        .last_timestamp_nanos
+        .is_some_and(|timestamp_nanos| {
+            cache::latency_ms_from_nanos(timestamp_nanos) <= config.max_healthy_latency_ms
+        });
+    HEALTHY.set(i64::from(healthy));
 }
 
 async fn poll_once(
@@ -721,6 +763,7 @@ async fn poll_once(
                         .with_label_values(&[finality_label(*finality), "redis_error"])
                         .inc();
                 }
+                refresh_health_without_reading(config, state);
                 return;
             }
         }
@@ -755,6 +798,9 @@ async fn poll_once(
                 TIP_POLL_TOTAL
                     .with_label_values(&[label, err.result_label()])
                     .inc();
+                if finality == Finality::Final {
+                    refresh_health_without_reading(config, state);
+                }
                 continue;
             }
         };
@@ -773,6 +819,9 @@ async fn poll_once(
         CHAIN_TIP_LATENCY
             .with_label_values(&[label])
             .set(latency_ms as f64 / 1000.0);
+        CHAIN_TIP_AGE
+            .with_label_values(&[label])
+            .observe(latency_ms as f64 / 1000.0);
         CHAIN_TIP_UPDATED
             .with_label_values(&[label])
             .set(unix_now_seconds());
@@ -795,6 +844,7 @@ async fn poll_once(
             None => finality_state.changed_at = Some(Instant::now()),
         }
         finality_state.last_height = Some(observation.height);
+        finality_state.last_timestamp_nanos = Some(observation.timestamp_nanos);
         if let Some(changed_at) = finality_state.changed_at {
             CHAIN_HEAD_STALL_SECONDS
                 .with_label_values(&[label])
@@ -803,7 +853,9 @@ async fn poll_once(
 
         match finality {
             Finality::Final => {
-                HEALTHY.set(i64::from(latency_ms <= config.max_healthy_latency_ms));
+                if config.report_health {
+                    HEALTHY.set(i64::from(latency_ms <= config.max_healthy_latency_ms));
+                }
                 final_height = Some(observation.height);
             }
             Finality::Optimistic => optimistic_height = Some(observation.height),
@@ -864,6 +916,7 @@ mod tests {
         // These must stay unregistered until something real sets them.
         for name in [
             "neardata_chain_tip_latency_seconds",
+            "neardata_chain_tip_age_seconds",
             "neardata_chain_tip_block_height",
             "neardata_chain_finality_lag_blocks",
         ] {

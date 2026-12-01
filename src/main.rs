@@ -105,6 +105,9 @@ async fn main() -> std::io::Result<()> {
             redis_client,
             chain_id,
             poll_optimistic: is_fresh,
+            // /health only judges the final tip on `is_latest` nodes, and the
+            // gauge mirrors /health.
+            report_health: is_latest,
             max_healthy_latency_ms,
             interval: env_duration_ms("METRICS_POLL_INTERVAL_MS", DEFAULT_METRICS_POLL_INTERVAL_MS),
             timeout: env_duration_ms("METRICS_POLL_TIMEOUT_MS", DEFAULT_METRICS_POLL_TIMEOUT_MS),
